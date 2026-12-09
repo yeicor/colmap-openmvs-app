@@ -10,5 +10,41 @@
   "lockFileMaintenance": {
     "enabled": true,
     "schedule": [ "* * * * 0,6" ]
-  }
+  },
+  // Tool versions that no built-in manager parses. Keeping them here means
+  // every pin is refreshed by a commit instead of drifting forever. The Rust
+  // toolchain (rust-toolchain.toml), Docker base images and GitHub Actions are
+  // already covered by the built-in managers enabled by config:recommended.
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "cargo-chef version used by the Docker builder",
+      "fileMatch": [ "(^|/)Dockerfile$" ],
+      "matchStrings": [
+        "cargo install cargo-chef --locked --version (?<currentValue>[0-9.]+)"
+      ],
+      "depNameTemplate": "cargo-chef",
+      "datasourceTemplate": "crate"
+    },
+    {
+      "customType": "regex",
+      "description": "appimagetool version used to repack Linux AppImages",
+      "fileMatch": [ "^scripts/patch_appimage\\.sh$" ],
+      "matchStrings": [
+        "APPIMAGETOOL_VERSION:-v?(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"
+      ],
+      "depNameTemplate": "AppImage/appimagetool",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "Playwright version for reproducible web-demo screenshots",
+      "fileMatch": [ "^\\.github/scripts/screenshots/Dockerfile$" ],
+      "matchStrings": [
+        "ARG PLAYWRIGHT_VERSION=(?<currentValue>[0-9.]+)"
+      ],
+      "depNameTemplate": "playwright",
+      "datasourceTemplate": "npm"
+    }
+  ]
 }

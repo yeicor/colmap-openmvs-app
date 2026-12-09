@@ -64,7 +64,18 @@ jobs:
           registry: docker.io
           username: ${{ github.repository_owner }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - uses: dtolnay/rust-toolchain@1.96.0
+      # rust-toolchain.toml is the single source of truth (Renovate updates it
+      # via commits). Running rustc makes rustup auto-install that toolchain;
+      # retry transient download failures.
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if rustc --version; then exit 0; fi
+            echo "Rust toolchain install attempt ${attempt} failed; retrying..."
+            sleep $((attempt * 10))
+          done
+          exit 1
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v7
         with:

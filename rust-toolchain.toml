@@ -1,6 +1,8 @@
 [toolchain]
-# Pinned so a new Rust stable release cannot break CI overnight.
-# Bump together with the Docker builder image (Dockerfile) and the
-# dtolnay/rust-toolchain refs in .github/workflows/.
+# Pinned so a new Rust stable release cannot break CI overnight. This is the
+# single source of truth: workflows no longer hard-code a version and rustup
+# installs the channel below on first use. Renovate updates this file via
+# commits (manager: rust-toolchain). The Docker builder image in the Dockerfile
+# is a separate pin that Renovate's Docker manager also updates via commits.
 channel = "1.96.0"
 components = ["rustfmt", "clippy"]
