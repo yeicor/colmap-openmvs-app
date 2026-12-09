@@ -479,16 +479,30 @@ fn npm_install_if_needed(workspace_root: &Path, pkg_json_path: &Path) {
     }
 
     eprintln!("cargo:warning=Running npm ci …");
-    let output = run_shell("npm ci", workspace_root)
+    // npm occasionally fails with a transient registry error on CI. Retry a
+    // few times with longer npm-level timeouts instead of failing the build.
+    let mut last_stderr = String::new();
+    for attempt in 1..=3u32 {
+        let output = run_shell(
+            "npm ci --fetch-retries=5 --fetch-retry-mintimeout=10000 \
+             --fetch-retry-maxtimeout=120000 --fetch-timeout=300000",
+            workspace_root,
+        )
         .unwrap_or_else(|e| panic!("Failed to spawn `npm ci`: {e} — is Node.js installed?"));
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        panic!(
-            "`npm ci` exited with {}\n--- stderr ---\n{stderr}\n--------------",
+        if output.status.success() {
+            let _ = fs::write(&marker, &hash);
+            return;
+        }
+        last_stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        eprintln!(
+            "cargo:warning=`npm ci` attempt {attempt}/3 failed ({}); retrying…",
             output.status
         );
+        if attempt < 3 {
+            std::thread::sleep(std::time::Duration::from_secs(u64::from(attempt) * 5));
+        }
     }
-    let _ = fs::write(&marker, &hash);
+    panic!("`npm ci` failed after 3 attempts\n--- stderr ---\n{last_stderr}\n--------------");
 }
 
 // ── esbuild bundle ────────────────────────────────────────────────────────────

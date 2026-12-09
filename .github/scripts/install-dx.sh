@@ -114,8 +114,16 @@ if curl "${CURL_RETRY[@]}" -o "$TMP_DIR/dx.sha256" "$CHECKSUM_URL"; then
     fi
     if command -v sha256sum >/dev/null 2>&1; then
         ACTUAL="$(sha256sum "$TMP_DIR/dx.zip" | awk '{ print $1 }')"
-    else
+    elif command -v shasum >/dev/null 2>&1; then
         ACTUAL="$(shasum -a 256 "$TMP_DIR/dx.zip" | awk '{ print $1 }')"
+    else
+        # Minimal Windows runners may have neither; Python is always present.
+        if command -v python3 >/dev/null 2>&1; then
+            PYTHON=python3
+        else
+            PYTHON=python
+        fi
+        ACTUAL="$("$PYTHON" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$TMP_DIR/dx.zip")"
     fi
     if [ "$EXPECTED" != "$ACTUAL" ]; then
         echo "::error::Checksum mismatch for ${ASSET}: expected ${EXPECTED}, got ${ACTUAL}"

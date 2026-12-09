@@ -56,8 +56,16 @@ case "$(uname -s)" in
             EXPECTED_SHA1="EF7FF767E5CBD9EDD22ADD3A32C9B8F4500BB10D"
             if command -v sha1sum >/dev/null 2>&1; then
                 ACTUAL_SHA1="$(sha1sum "$NSIS_ZIP" | awk '{ print toupper($1) }')"
-            else
+            elif command -v shasum >/dev/null 2>&1; then
                 ACTUAL_SHA1="$(shasum -a 1 "$NSIS_ZIP" | awk '{ print toupper($1) }')"
+            else
+                # Minimal Windows runners may have neither; Python is present.
+                if command -v python3 >/dev/null 2>&1; then
+                    PYTHON=python3
+                else
+                    PYTHON=python
+                fi
+                ACTUAL_SHA1="$("$PYTHON" -c 'import hashlib,sys; print(hashlib.sha1(open(sys.argv[1], "rb").read()).hexdigest().upper())' "$NSIS_ZIP")"
             fi
             if [ "$EXPECTED_SHA1" != "$ACTUAL_SHA1" ]; then
                 echo "::error::NSIS checksum mismatch: expected $EXPECTED_SHA1, got $ACTUAL_SHA1"
