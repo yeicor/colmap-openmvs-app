@@ -20,6 +20,15 @@ fn init_tracing() {
 
 #[tokio::test]
 async fn test_generate_demo_data() {
+    // This test downloads a runtime, pulls the pipeline image, downloads the
+    // demo dataset and runs the full COLMAP/OpenMVS pipeline. That makes it
+    // depend on several external services, so it is opt-in and runs on a
+    // single CI leg instead of on every matrix entry.
+    if env::var("RUN_DEMO_DATA_TEST").ok().as_deref() != Some("1") {
+        println!("Skipping demo data test (set RUN_DEMO_DATA_TEST=1 to run)");
+        return;
+    }
+
     init_tracing();
     let out_dir = env::var("DEMO_ASSETS_DIR").unwrap_or_else(|_| {
         let manifest = env::var("CARGO_MANIFEST_DIR").unwrap();

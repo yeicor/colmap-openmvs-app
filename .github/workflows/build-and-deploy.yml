@@ -5,9 +5,25 @@ on:
       - "v*"
   pull_request:
 
+# Avoid overlapping runs for the same ref (e.g. several Renovate automerges
+# landing back-to-back). They would race on the Docker build cache and Pages
+# deployments, and multiply the load on shared upstream registries.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-and-test-desktop-and-web:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    env:
+      CARGO_NET_RETRY: "10"
+      CARGO_HTTP_TIMEOUT: "120"
+      # The full-pipeline demo test downloads images/datasets; run it once
+      # (x86_64 Linux desktop) instead of on every matrix entry.
+      RUN_DEMO_DATA_TEST: ${{ matrix.os == 'ubuntu-22.04' && '1' || '0' }}
+      DOCKER_USERNAME: ${{ github.repository_owner }}
+      DOCKER_PASSWORD: ${{ secrets.DOCKERHUB_TOKEN }}
     strategy:
       fail-fast: false
       matrix:
@@ -38,7 +54,17 @@ jobs:
             artifact-find: "-path '*/release/web/public/*'"
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # Authenticate Docker Hub pulls. Linux legs both patch AppImages (no
+      # pulls) and build the demo assets (which pull the pipeline image), so
+      # logging in everywhere avoids anonymous per-IP rate limits.
+      - if: runner.os == 'Linux'
+        uses: docker/login-action@v4
+        continue-on-error: true
+        with:
+          registry: docker.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@1.96.0
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v7
         with:
@@ -47,8 +73,9 @@ jobs:
       - if: runner.os == 'Linux'
         shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          APT_OPTIONS=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30)
+          sudo apt-get "${APT_OPTIONS[@]}" update
+          sudo apt-get "${APT_OPTIONS[@]}" install -y \
             libwebkit2gtk-4.1-dev \
             build-essential \
             curl \
@@ -61,28 +88,13 @@ jobs:
             libfuse2 \
             lld \
             appstream
-      - shell: bash
-        run: |
-          curl -sSL https://dioxus.dev/install.sh | bash
-          python3 - << 'EOF'
-          import os
-          for path in [os.path.expanduser("~/.dx/bin/dx"), os.path.expanduser("~/.cargo/bin/dx")]:
-              if os.path.exists(path):
-                  with open(path, "rb") as f:
-                      d = bytearray(f.read())
-                  old_h = bytes([0xb9, 0x91, 0x96, 0x06])
-                  new_h = bytes([0xb5, 0x91, 0x96, 0x06])
-                  idx = d.find(old_h)
-                  if idx != -1:
-                      d[idx:idx+4] = new_h
-                      idx2 = d.find(b"GLIBC_2.39\x00")
-                      if idx2 != -1:
-                          d[idx2:idx2+11] = b"GLIBC_2.35\x00"
-                          with open(path, "wb") as f:
-                              f.write(d)
-                          print(f"Patched {path} for glibc 2.35 compatibility")
-          EOF
-          $HOME/.dx/bin/dx --version
+      - name: Install dx
+        shell: bash
+        run: .github/scripts/install-dx.sh
+      - name: Prefetch bundling tools
+        if: matrix.build-type == 'desktop'
+        shell: bash
+        run: .github/scripts/prefetch-dx-tools.sh
       - shell: bash
         if: matrix.build-type == 'desktop'
         run: |
@@ -157,7 +169,7 @@ jobs:
           ls -lah artifact_out/
       - uses: actions/upload-artifact@v7
         with:
-          name: build-${{ matrix.build-type }}-${{ matrix.target || matrix.os }}
+          name: build-${{ matrix.build-type }}-${{ matrix.os }}
           path: artifact_out/*
 
   # Builds the portable PRoot 5.4.0 fallback used when the Linux app runs
@@ -166,6 +178,7 @@ jobs:
   # 5.4.0 cannot be installed.
   build-static-proot:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -179,8 +192,9 @@ jobs:
       - name: Install build dependencies
         shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential curl file python3
+          APT_OPTIONS=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30)
+          sudo apt-get "${APT_OPTIONS[@]}" update
+          sudo apt-get "${APT_OPTIONS[@]}" install -y build-essential curl file python3
       - name: Build static PRoot
         shell: bash
         run: |
@@ -197,6 +211,7 @@ jobs:
   # pushes layer cache; does not push to target registries.
   build-docker:
     runs-on: ubuntu-24.04
+    timeout-minutes: 180
     permissions:
       contents: read
       packages: write
@@ -211,6 +226,12 @@ jobs:
           - debug
     steps:
       - uses: actions/checkout@v7
+      # Log in before setup-buildx so the BuildKit image pull is authenticated.
+      - uses: docker/login-action@v4
+        with:
+          registry: docker.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
@@ -232,8 +253,8 @@ jobs:
             BUILD_TYPE=${{ matrix.build-type }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache
-          cache-to: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache,mode=max
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache-${{ matrix.variant }}-${{ matrix.build-type }}
+          cache-to: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache-${{ matrix.variant }}-${{ matrix.build-type }},mode=max
         env:
           DOCKER_BUILD_SUMMARY: "false"
 
@@ -253,6 +274,7 @@ jobs:
   deploy-docker:
     needs: [build-and-test-desktop-and-web, build-docker, build-android]
     runs-on: ubuntu-24.04
+    timeout-minutes: 180
     permissions:
       contents: read
       packages: write
@@ -267,17 +289,18 @@ jobs:
           - debug
     steps:
       - uses: actions/checkout@v7
+      # Log in before setup-buildx so the BuildKit image pull is authenticated.
+      - uses: docker/login-action@v4
+        with:
+          registry: docker.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/login-action@v4
-        with:
-          registry: docker.io
-          username: ${{ github.repository_owner }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - id: meta
         uses: docker/metadata-action@v6
         with:
@@ -302,13 +325,14 @@ jobs:
             BUILD_TYPE=${{ matrix.build-type }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache-${{ matrix.variant }}-${{ matrix.build-type }}
         env:
           DOCKER_BUILD_SUMMARY: "false"
 
   deploy-pages:
     needs: [build-and-test-desktop-and-web, build-android, build-docker]
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     permissions:
       pages: write
       id-token: write
@@ -326,6 +350,14 @@ jobs:
         with:
           name: build-web-demo-ubuntu-24.04
           path: web-artifact
+
+      # Authenticate Docker Hub pulls for the screenshot image so the build
+      # is not subject to the anonymous per-IP pull limit.
+      - uses: docker/login-action@v4
+        with:
+          registry: docker.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # ── Take phone-form-factor screenshots for the README ───────────
       # The Docker image bakes in the exact web demo build plus a pinned
@@ -347,10 +379,12 @@ jobs:
         with:
           path: web-artifact
       - uses: actions/deploy-pages@v5
+        id: deployment
 
   deploy-release:
     needs: [build-and-test-desktop-and-web, build-android, build-docker, build-static-proot]
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
@@ -403,7 +437,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - uses: liudonghua123/delete-release-action@v1 # Test that release would succeed, but delete it immediately if it's a non-tag push
-        if: "!startsWith(github.ref, 'refs/tags/v')"
+        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
         with:
           release_id: ${{ steps.release.outputs.id }}
         env:
@@ -420,6 +455,7 @@ jobs:
       - deploy-docker
     if: "!cancelled()"
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       actions: write
     steps:

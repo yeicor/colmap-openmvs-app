@@ -1,8 +1,10 @@
-ARG RUNTIME_IMAGE=debian:trixie-slim
+ARG RUNTIME_IMAGE=debian:13.4-slim
 ARG BUILD_TYPE=debug
 
-FROM rust:1-slim-trixie AS chef
-RUN cargo install cargo-chef
+FROM rust:1.96-slim-trixie AS chef
+ENV CARGO_NET_RETRY=10 \
+    CARGO_HTTP_TIMEOUT=120
+RUN cargo install cargo-chef --locked --version 0.1.78
 WORKDIR /app
 
 FROM chef AS planner
@@ -12,12 +14,27 @@ RUN cargo chef prepare --recipe-path recipe.json
 FROM chef AS builder
 ARG BUILD_TYPE
 
-RUN apt-get update && apt-get install -y \
+RUN apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 install -y \
     curl unzip nodejs npm pkg-config libwayland-dev git \
     && rm -rf /var/lib/apt/lists/*
 
-RUN curl -L --proto '=https' --tlsv1.2 -sSf \
-    https://raw.githubusercontent.com/DioxusLabs/dioxus/refs/heads/main/.github/install.sh | bash
+# Install the dx CLI version pinned by Cargo.lock instead of downloading
+# install.sh from the dioxus main branch, which changes without notice.
+COPY Cargo.lock /tmp/Cargo.lock
+RUN set -eux; \
+    DIOXUS_VERSION="$(awk '/^name = "dioxus"$/{flag=1; next} flag && /^version = /{gsub(/[",]/, "", $3); print $3; exit}' /tmp/Cargo.lock)"; \
+    DX_ASSET="dx-x86_64-unknown-linux-gnu.zip"; \
+    DX_BASE="https://github.com/DioxusLabs/dioxus/releases/download/v${DIOXUS_VERSION}"; \
+    curl -fsSL --retry 6 --retry-all-errors --retry-delay 5 --connect-timeout 30 \
+        -o /tmp/dx.zip "${DX_BASE}/${DX_ASSET}"; \
+    curl -fsSL --retry 6 --retry-all-errors --retry-delay 5 --connect-timeout 30 \
+        -o /tmp/dx.sha256 "${DX_BASE}/dx-x86_64-unknown-linux-gnu.sha256"; \
+    EXPECTED="$(awk -v asset="$DX_ASSET" '$2 == asset { print $1 }' /tmp/dx.sha256)"; \
+    echo "${EXPECTED}  /tmp/dx.zip" | sha256sum -c -; \
+    unzip -oq /tmp/dx.zip -d /usr/local/bin; \
+    chmod +x /usr/local/bin/dx; \
+    rm -f /tmp/dx.zip /tmp/dx.sha256 /tmp/Cargo.lock; \
+    dx --version
 
 COPY --from=planner /app/recipe.json recipe.json
 
@@ -37,13 +54,13 @@ FROM ${RUNTIME_IMAGE} AS runtime
 ARG BUILD_TYPE
 ARG ENABLE_DOCKER=true  # proot runtime is a valid alternative to avoid messing with docker socket and too many permissions issues, but it is not as performant as docker runtime
 RUN if [ "$ENABLE_DOCKER" = "true" ]; then \
-    apt-get update && apt-get install -y docker.io && rm -rf /var/lib/apt/lists/*; \
+    apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 install -y docker.io && rm -rf /var/lib/apt/lists/*; \
     fi
 
 WORKDIR /usr/local/app
 
 # minimal deps for running binary
-RUN apt-get update && apt-get install -y \
+RUN apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 install -y \
     ca-certificates libwayland-dev \
     && rm -rf /var/lib/apt/lists/*
 

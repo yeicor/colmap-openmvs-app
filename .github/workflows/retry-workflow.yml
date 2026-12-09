@@ -7,6 +7,7 @@ on:
 jobs:
   rerun:
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
     permissions:
       actions: write
     steps:
@@ -14,5 +15,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run watch ${{ inputs.run_id }} || true
-          gh run rerun ${{ inputs.run_id }} --failed
+          set -uo pipefail
+          gh run watch "${{ inputs.run_id }}" || true
+          for attempt in 1 2 3 4 5; do
+            if gh run rerun "${{ inputs.run_id }}" --failed; then
+              exit 0
+            fi
+            echo "Could not request a rerun (attempt ${attempt}/5); retrying..."
+            sleep $((attempt * 10))
+          done
+          exit 1

@@ -946,6 +946,23 @@ fn run_demo_data_generation(manifest_dir: &Path, demo_dir: &Path) {
             "DEMO_ASSETS_DIR",
             demo_dir.to_str().expect("non-UTF-8 demo path"),
         )
+        // The test is opt-in so the regular `cargo test` runs on CI legs do
+        // not each download the dataset and run the full pipeline. This
+        // subprocess is the one place that must always generate the assets.
+        .env("RUN_DEMO_DATA_TEST", "1")
+        // Forward Docker Hub credentials (when present) so the pipeline image
+        // pull during generation is authenticated. Empty values are skipped
+        // on purpose: an empty Basic-auth pair would fail the token request.
+        .envs(
+            [
+                "DOCKER_USERNAME",
+                "DOCKER_PASSWORD",
+                "DOCKERHUB_USERNAME",
+                "DOCKERHUB_TOKEN",
+            ]
+            .into_iter()
+            .filter_map(|name| std::env::var(name).ok().map(|value| (name, value))),
+        )
         .output()
         .expect("Failed to execute cargo test for demo data generation");
 

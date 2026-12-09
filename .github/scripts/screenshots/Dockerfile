@@ -44,14 +44,14 @@ WORKDIR /app
 # Install the matching Playwright npm package.  The browsers are already
 # pre-installed in the base image at /ms-playwright/; this package
 # provides the Node.js API to drive them.
-RUN npm install playwright@"${PLAYWRIGHT_VERSION}" \
+RUN npm install --fetch-retries=5 --fetch-retry-maxtimeout=120000 playwright@"${PLAYWRIGHT_VERSION}" \
     && npm cache clean --force
 
 # Install additional font packages for consistent text rendering across
 # environments.  The base image has basic fonts; these ensure CJK and
 # emoji glyphs are available for any locale.
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=5 update && \
+    apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
         fonts-dejavu-core \
         fonts-noto \
         fonts-noto-cjk \

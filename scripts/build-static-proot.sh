@@ -33,7 +33,13 @@ fetch() {
     local destination="$2"
     local checksum="$3"
 
-    curl -fsSL --retry 3 -o "$destination" "$url"
+    curl -fsSL \
+        --retry 6 \
+        --retry-all-errors \
+        --retry-delay 5 \
+        --connect-timeout 30 \
+        --max-time 600 \
+        -o "$destination" "$url"
     echo "$checksum  $destination" | sha256sum -c -
 }
 

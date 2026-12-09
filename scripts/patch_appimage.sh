@@ -329,8 +329,11 @@ fi
 TOOL_DIR="$WORK_DIR/appimagetool_dir"
 mkdir -p "$TOOL_DIR"
 TOOL_BIN="$WORK_DIR/appimagetool.AppImage"
-echo "Fetching appimagetool for $TOOL_ARCH..."
-wget -q "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${TOOL_ARCH}.AppImage" -O "$TOOL_BIN"
+APPIMAGETOOL_VERSION="${APPIMAGETOOL_VERSION:-1.9.1}"
+echo "Fetching appimagetool ${APPIMAGETOOL_VERSION} for $TOOL_ARCH..."
+wget -q --tries=5 --retry-connrefused --waitretry=5 --timeout=60 \
+    "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-${TOOL_ARCH}.AppImage" \
+    -O "$TOOL_BIN"
 chmod +x "$TOOL_BIN"
 TOOL_SUB="$WORK_DIR/tool_sub"
 mkdir -p "$TOOL_SUB"

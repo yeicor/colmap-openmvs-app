@@ -1,0 +1,6 @@
+[toolchain]
+# Pinned so a new Rust stable release cannot break CI overnight.
+# Bump together with the Docker builder image (Dockerfile) and the
+# dtolnay/rust-toolchain refs in .github/workflows/.
+channel = "1.96.0"
+components = ["rustfmt", "clippy"]

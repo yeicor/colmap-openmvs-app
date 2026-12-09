@@ -36,6 +36,7 @@ jobs:
   # From ci.yml the "force" input always triggers a build.
   check-image-updates:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     outputs:
       should-build: ${{ steps.check.outputs.should-build }}
       digest: ${{ steps.digest.outputs.digest }}
@@ -49,10 +50,24 @@ jobs:
 
       - id: digest
         run: |
-          DIGEST=$(docker buildx imagetools inspect \
-            docker.io/yeicor/colmap-openmvs:cpu-latest \
-            --format '{{json .Manifest}}' |
-            jq -r '.manifests[] | select(.platform.architecture=="amd64") | .digest')
+          set -euo pipefail
+          DIGEST=""
+          for attempt in 1 2 3 4 5; do
+            if DIGEST=$(docker buildx imagetools inspect \
+              docker.io/yeicor/colmap-openmvs:cpu-latest \
+              --format '{{json .Manifest}}' |
+              jq -r '.manifests[] | select(.platform.architecture=="amd64") | .digest') \
+              && [ -n "$DIGEST" ] && [ "$DIGEST" != "null" ]; then
+              break
+            fi
+            echo "Digest lookup failed (attempt $attempt/5); retrying in $((attempt * 10))s"
+            DIGEST=""
+            sleep $((attempt * 10))
+          done
+          if [ -z "$DIGEST" ]; then
+            echo "::error::Could not resolve the image digest after 5 attempts"
+            exit 1
+          fi
 
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "$DIGEST" > current-digest.txt
@@ -113,6 +128,10 @@ jobs:
           - target: aarch64-linux-android
             package-type: apk
     runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_NET_RETRY: "10"
+      CARGO_HTTP_TIMEOUT: "120"
 
     steps:
       - uses: actions/checkout@v7
@@ -137,7 +156,7 @@ jobs:
           sudo apt-get clean
           df -h /
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.96.0
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -153,6 +172,23 @@ jobs:
           # progress instead of starting from zero every night.
           cache-on-failure: true
 
+      # Cache the resolved Gradle/AGP artifacts. Without this every nightly
+      # build re-downloads the whole Android toolchain from Maven Central,
+      # which is both slow and the main source of HTTP 429 failures.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/jars-*
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Configure Gradle repositories
+        shell: bash
+        run: .github/scripts/configure-gradle.sh
+
       - uses: actions/setup-node@v7
         with:
           node-version: "lts/*"
@@ -160,8 +196,9 @@ jobs:
 
       - shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          APT_OPTIONS=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30)
+          sudo apt-get "${APT_OPTIONS[@]}" update
+          sudo apt-get "${APT_OPTIONS[@]}" install -y \
             libwebkit2gtk-4.1-dev \
             build-essential \
             curl \
@@ -174,32 +211,11 @@ jobs:
             lld \
             patchelf
 
-      # Auto-sync the dx CLI with the project's dioxus crate version.
-      # install.sh defaults to the latest release, which may be incompatible
-      # with the dioxus version in Cargo.lock and break the build ("dx and
-      # dioxus versions are incompatible!"). The resolved version from
-      # Cargo.lock is mapped to the matching `vX.Y.Z` dx release tag, so a
-      # Renovate bump of dioxus automatically pulls the matching dx.
-      - shell: bash
-        run: |
-          set -euo pipefail
-          DIOXUS_VERSION=$(grep -A1 '^name = "dioxus"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1)
-          if [ -z "$DIOXUS_VERSION" ]; then
-            echo "::error::Could not determine dioxus version from Cargo.lock"
-            exit 1
-          fi
-          TAG="v$DIOXUS_VERSION"
-          echo "Syncing dx CLI to dioxus $TAG (from Cargo.lock)"
-          # ubuntu runners are x86_64 Linux; fall back to latest dx if the
-          # matching release asset does not exist (e.g. version bump landed
-          # before its dx release was published).
-          ASSET_URL="https://github.com/DioxusLabs/dioxus/releases/download/${TAG}/dx-x86_64-unknown-linux-gnu.zip"
-          if [ "$(curl -sSL -o /dev/null -w '%{http_code}' "$ASSET_URL")" != "200" ]; then
-            echo "::warning::No dx release asset for ${TAG}; falling back to latest dx"
-            curl -sSL https://dioxus.dev/install.sh | bash
-          else
-            curl -sSL https://dioxus.dev/install.sh | bash -s -- "$TAG"
-          fi
+      # Install the dx CLI version pinned by Cargo.lock (instead of whatever
+      # happens to be latest) with retries and checksum verification.
+      - name: Install dx
+        shell: bash
+        run: .github/scripts/install-dx.sh
 
       # Log in to Docker Hub so that build.rs pulls the rootfs image with an
       # authenticated identity (5 000 pulls/6 h) rather than as an anonymous
@@ -328,6 +344,7 @@ jobs:
     needs: [check-image-updates, build]
     if: needs.check-image-updates.outputs.should-build == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - run: |
           echo '${{ needs.check-image-updates.outputs.digest }}' > digest.txt
