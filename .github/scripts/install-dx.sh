@@ -98,7 +98,16 @@ if ! curl "${CURL_RETRY[@]}" -o "$TMP_DIR/dx.zip" "${BASE_URL}/${ASSET}"; then
 fi
 
 if curl "${CURL_RETRY[@]}" -o "$TMP_DIR/dx.sha256" "$CHECKSUM_URL"; then
-    EXPECTED="$(awk -v asset="$ASSET" '$2 == asset { print $1 }' "$TMP_DIR/dx.sha256")"
+    # Some published checksum files use sha256sum's binary marker ("*asset").
+    # Match the asset name with the marker and any CR stripped.
+    EXPECTED="$(awk -v asset="$ASSET" '
+        {
+            name = $2
+            sub(/^\*/, "", name)
+            sub(/\r$/, "", name)
+            if (name == asset) { print $1 }
+        }
+    ' "$TMP_DIR/dx.sha256")"
     if [ -z "$EXPECTED" ]; then
         echo "::error::Could not find ${ASSET} in the published checksum file"
         exit 1

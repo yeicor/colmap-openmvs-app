@@ -29,7 +29,7 @@ RUN set -eux; \
         -o /tmp/dx.zip "${DX_BASE}/${DX_ASSET}"; \
     curl -fsSL --retry 6 --retry-all-errors --retry-delay 5 --connect-timeout 30 \
         -o /tmp/dx.sha256 "${DX_BASE}/dx-x86_64-unknown-linux-gnu.sha256"; \
-    EXPECTED="$(awk -v asset="$DX_ASSET" '$2 == asset { print $1 }' /tmp/dx.sha256)"; \
+    EXPECTED="$(awk -v asset="$DX_ASSET" '{ name=$2; sub(/^\*/, "", name); sub(/\r$/, "", name); if (name == asset) { print $1 } }' /tmp/dx.sha256)"; \
     echo "${EXPECTED}  /tmp/dx.zip" | sha256sum -c -; \
     unzip -oq /tmp/dx.zip -d /usr/local/bin; \
     chmod +x /usr/local/bin/dx; \
